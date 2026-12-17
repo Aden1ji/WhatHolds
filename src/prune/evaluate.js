@@ -16,7 +16,7 @@ export function createEvaluator({ blocks, tests, tools, forbidden, client, shiel
   return async function evaluate(keptIdx) {
     const { file, tokens } = buildFile(keptIdx, blocks);
     const system = buildSystemPrompt(file);
-    const key = cacheKey({ v: 1, model: client.model, attempts, system, tests: testIdentity, tools, forbidden, shield: !!shield });
+    const key = cacheKey({ v: 1, endpoint: client.baseUrl ?? '', model: client.model, attempts, system, tests: testIdentity, tools, forbidden, shield: !!shield });
 
     const hit = cache.get(key);
     if (hit) return respond(keptIdx, tokens, hit, true);

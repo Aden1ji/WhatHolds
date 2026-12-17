@@ -61,7 +61,8 @@ USAGE
 COMMANDS
   prune       Remove AGENTS.md blocks one at a time, rerun your task tests and prompt
               injection attack tests after each, and keep only what breaks something.
-              Needs OPENAI_API_KEY. Run 'whatholds prune --help' for its options.
+              Uses a free model on your own computer (Ollama) by default, no key needed.
+              Run 'whatholds prune --help' for its options.
   scan        Scan a Postgres or Supabase database for writes that report success but
               affect zero rows, and for SECURITY DEFINER functions that leak the
               owner's rights. The connection string may also come from --db or the

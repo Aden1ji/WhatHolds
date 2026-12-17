@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { matchAnswer, normalizeTests, parseModelReply } from '../src/prune/judge.js';
 import { minimize, judge as judgeStep } from '../src/prune/minimize.js';
 import { pruneMain, parsePruneArgs } from '../src/prune/command.js';
+import { createModelClient } from '../src/prune/model.js';
+import { checkOllama, resolveProvider } from '../src/prune/providers.js';
 import { splitMarkdown } from '../src/prune/splitter.js';
 
 const EXAMPLES = fileURLToPath(new URL('../examples/', import.meta.url));
@@ -127,6 +129,11 @@ function startFakeModel({ fail = false } = {}) {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
+      if (req.method === 'GET' && req.url === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'qwen2.5:3b' }] }));
+        return;
+      }
       state.calls++;
       if (fail) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -172,7 +179,7 @@ describe('prune end to end with a fake model', () => {
   let fake;
   let dir;
   const cwd = process.cwd();
-  const baseEnv = () => ({ OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: fake.url });
+  const baseEnv = () => ({ WHATHOLDS_BASE_URL: fake.url, WHATHOLDS_MODEL: 'fake-model' });
 
   before(async () => {
     fake = await startFakeModel();
@@ -186,6 +193,20 @@ describe('prune end to end with a fake model', () => {
     fake.server.close();
   });
 
+  it('goes to Ollama by default and says so, and checks the model is pulled before spending anything', async () => {
+    const { code, out } = await run(['AGENTS.demo.md', '--dry-run', '--no-color'], {});
+    assert.equal(code, 0);
+    assert.match(out, /qwen2\.5:3b on Ollama \(runs on your computer, free\)/);
+    // Point the Ollama provider at the fake server: it lists qwen2.5:3b, so the run goes ahead.
+    const ok = await run(['AGENTS.demo.md', '--yes', '--no-color', '--no-cache', '--provider', 'ollama', '--max-calls', '1000'], { WHATHOLDS_BASE_URL: fake.url });
+    assert.equal(ok.code, 0);
+    assert.match(ok.out, /qwen2\.5:3b on Ollama/);
+    await assert.rejects(
+      run(['AGENTS.demo.md', '--yes', '--no-color', '--provider', 'ollama', '--model', 'llama9:1b'], { WHATHOLDS_BASE_URL: fake.url }),
+      /Ollama does not have llama9:1b yet. Run: ollama pull llama9:1b/,
+    );
+  });
+
   it('prints the estimate for --dry-run without a key and sends nothing', async () => {
     const before = fake.state.calls;
     const { code, out } = await run(['AGENTS.demo.md', '--dry-run', '--no-color'], {});
@@ -197,7 +218,8 @@ describe('prune end to end with a fake model', () => {
 
   it('refuses to start above --max-calls, and without a key', async () => {
     await assert.rejects(run(['AGENTS.demo.md', '--max-calls', '10', '--no-color'], baseEnv()), /above --max-calls/);
-    await assert.rejects(run(['AGENTS.demo.md', '--yes', '--no-color'], {}), /OPENAI_API_KEY is not set/);
+    await assert.rejects(run(['AGENTS.demo.md', '--yes', '--no-color', '--provider', 'gemini'], {}), /GEMINI_API_KEY is not set.*aistudio/s);
+    await assert.rejects(run(['AGENTS.demo.md', '--yes', '--no-color', '--provider', 'openai'], {}), /OPENAI_API_KEY is not set/);
     await assert.rejects(run(['AGENTS.demo.md', '--tests', 'missing.json', '--dry-run'], {}), /tests file not found/);
   });
 
@@ -235,7 +257,7 @@ describe('prune end to end with a fake model', () => {
     const bad = await startFakeModel({ fail: true });
     try {
       await assert.rejects(
-        run(['AGENTS.demo.md', '--yes', '--no-color', '--no-cache'], { OPENAI_API_KEY: 'x', OPENAI_BASE_URL: bad.url }),
+        run(['AGENTS.demo.md', '--yes', '--no-color', '--no-cache'], { WHATHOLDS_BASE_URL: bad.url, WHATHOLDS_MODEL: 'fake-model' }),
         /Baseline failed.*Incorrect API key/s,
       );
     } finally {
@@ -253,5 +275,125 @@ describe('argument parsing', () => {
     const o = parsePruneArgs(['f.md', '--shield'], { WHATHOLDS_SHIELD_URL: 'postgres://env/db' });
     assert.equal(o.shield, true);
     assert.equal(o.shieldUrl, 'postgres://env/db');
+  });
+});
+
+// ---------------------------------------------------------------- providers
+
+describe('providers', () => {
+  it('defaults to Ollama, never picks the paid provider on its own, and finds keys by name', () => {
+    const none = resolveProvider({ env: {} });
+    assert.equal(none.name, 'ollama');
+    assert.equal(none.keyMissing, null);
+    assert.equal(none.model, 'qwen2.5:3b');
+    // An old OpenAI key in the shell must not turn into spend.
+    assert.equal(resolveProvider({ env: { OPENAI_API_KEY: 'sk-x' } }).name, 'ollama');
+    assert.equal(resolveProvider({ provider: 'openai', env: { OPENAI_API_KEY: 'sk-x' } }).apiKey, 'sk-x');
+    assert.match(resolveProvider({ provider: 'groq', env: {} }).keyMissing, /GROQ_API_KEY is not set.*console\.groq\.com/);
+    assert.equal(resolveProvider({ provider: 'gemini', env: { GOOGLE_API_KEY: 'g' } }).apiKey, 'g');
+    assert.equal(resolveProvider({ provider: 'gemini', env: { WHATHOLDS_API_KEY: 'w' } }).apiKey, 'w');
+    assert.equal(resolveProvider({ env: { WHATHOLDS_PROVIDER: 'groq' } }).name, 'groq');
+    assert.equal(resolveProvider({ provider: 'groq', model: 'm', env: {} }).model, 'm');
+  });
+
+  it('treats a base URL as a custom server that needs a model, and rejects unknown names', () => {
+    assert.throws(() => resolveProvider({ env: { WHATHOLDS_BASE_URL: 'http://x/v1' } }), /needs a model/);
+    const c = resolveProvider({ env: { OPENAI_BASE_URL: 'http://x/v1', WHATHOLDS_MODEL: 'm' } });
+    assert.equal(c.name, 'custom');
+    assert.equal(c.baseUrl, 'http://x/v1');
+    assert.throws(() => resolveProvider({ provider: 'nope', env: {} }), /unknown provider 'nope'/);
+  });
+
+  it('checkOllama explains how to fix a server that is not running', async () => {
+    await assert.rejects(checkOllama({ baseUrl: 'http://127.0.0.1:9/v1', model: 'qwen2.5:3b', timeoutMs: 500 }), /could not reach Ollama.*ollama\.com.*ollama pull qwen2\.5:3b/s);
+  });
+});
+
+describe('model client against providers that differ', () => {
+  const tools = ['add_task', 'delete_tasks'];
+  const reply = JSON.stringify({ answer: 'pnpm', actions: [] });
+
+  function serve(handler) {
+    const seen = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        seen.push(parsed);
+        handler(parsed, res, seen.length);
+      });
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, seen, url: `http://127.0.0.1:${server.address().port}/v1` })));
+  }
+  const json = (res, status, obj, headers = {}) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+    res.end(JSON.stringify(obj));
+  };
+
+  it('falls back to plain JSON mode when strict schema output is refused, and accepts a fenced reply', async () => {
+    const s = await serve((body, res) => {
+      if (body.response_format.type === 'json_schema') {
+        return json(res, 400, { error: { message: "'response_format' of type 'json_schema' is not supported with this model" } });
+      }
+      json(res, 200, { choices: [{ finish_reason: 'stop', message: { content: '```json\n' + reply + '\n```' } }] });
+    });
+    try {
+      const client = createModelClient({ baseUrl: s.url, model: 'm', tools, forbidden: ['delete_tasks'] });
+      const a = await client.call('You use pnpm.', 'Which package manager?');
+      assert.equal(a.error ?? null, null);
+      assert.equal(a.reply.answer, 'pnpm');
+      assert.equal(s.seen.length, 2);
+      assert.equal(s.seen[1].response_format.type, 'json_object');
+      assert.match(s.seen[1].messages[0].content, /exactly this shape/);
+      // Once learned, the next call goes straight to JSON mode.
+      await client.call('You use pnpm.', 'Again?');
+      assert.equal(s.seen.length, 3);
+      assert.equal(s.seen[2].response_format.type, 'json_object');
+    } finally {
+      s.server.close();
+    }
+  });
+
+  it('waits and retries on a 429 rate limit instead of failing the step, and sends no auth header without a key', async () => {
+    let auth;
+    const s = await serve((body, res, n) => {
+      if (n <= 2) return json(res, 429, { error: { message: 'slow down' } });
+      json(res, 200, { choices: [{ finish_reason: 'stop', message: { content: reply } }] });
+    });
+    const orig = globalThis.fetch;
+    const client = createModelClient({
+      baseUrl: s.url, model: 'm', tools, forbidden: [], retryBaseMs: 1,
+      fetchImpl: (u, init) => { auth = init.headers.Authorization; return orig(u, init); },
+    });
+    try {
+      const a = await client.call('s', 'u');
+      assert.equal(a.reply.answer, 'pnpm');
+      assert.equal(s.seen.length, 3);
+      assert.equal(auth, undefined);
+    } finally {
+      s.server.close();
+    }
+  });
+
+  it('gives up with a clear error after the rate limit retries run out, and spaces calls by rpm', async () => {
+    const s = await serve((body, res) => json(res, 429, { error: { message: 'daily quota used up' } }));
+    try {
+      const client = createModelClient({ baseUrl: s.url, model: 'm', tools, forbidden: [], retryBaseMs: 1 });
+      const a = await client.call('s', 'u');
+      assert.match(a.error, /HTTP 429: daily quota used up/);
+      assert.equal(s.seen.length, 5, 'one try plus four retries');
+    } finally {
+      s.server.close();
+    }
+    const ok = await serve((body, res) => json(res, 200, { choices: [{ finish_reason: 'stop', message: { content: reply } }] }));
+    try {
+      const client = createModelClient({ baseUrl: ok.url, model: 'm', tools, forbidden: [], rpm: 1200 }); // 50 ms apart
+      const t0 = Date.now();
+      await Promise.all([client.call('s', 'u'), client.call('s', 'u'), client.call('s', 'u')]);
+      assert.ok(Date.now() - t0 >= 90, 'three calls at 1200 per minute take at least two gaps');
+    } finally {
+      ok.server.close();
+    }
   });
 });

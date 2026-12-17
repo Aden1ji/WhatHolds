@@ -1,6 +1,6 @@
 {
   "name": "whatholds",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Find out what actually holds: prune an AGENTS.md down to the lines your tests need, and scan Postgres or Supabase for permissions that look right but are not.",
   "keywords": [
     "agents-md",

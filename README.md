@@ -12,13 +12,13 @@ Two tools in one package, built around one idea: **instructions are advice, Post
 A rule written in a prompt is only a request. A model can be talked out of it by a note, an email or a support ticket. A rule enforced by the database is different, because the database does not read prompts. So `prune` finds which of your instructions really change what an agent does, and `scan` checks that the enforcement underneath is built the way you think it is.
 
 ```bash
+ollama pull qwen2.5:3b                      # a free model on your own computer, see https://ollama.com
 npx whatholds init                          # writes a demo AGENTS.md and a tests file
-export OPENAI_API_KEY=...
-npx whatholds prune AGENTS.demo.md --dry-run   # see the cost estimate first
+npx whatholds prune AGENTS.demo.md --dry-run   # see how many model calls it will make
 npx whatholds prune AGENTS.demo.md
 ```
 
-Requires Node 18 or newer. Nothing to install: `npx` runs it. To add it to a project, use `npm install --save-dev whatholds`.
+Requires Node 18 or newer. Nothing to install: `npx` runs it. To add it to a project, use `npm install --save-dev whatholds`. `prune` needs no account and no API key by default (see [Which model it uses](#which-model-it-uses)).
 
 ## prune: trim an AGENTS.md
 
@@ -75,9 +75,21 @@ npx whatholds prune AGENTS.demo.md --shield "$DATABASE_URL"
 
 The sandbox is one schema, `whatholds_sandbox`, with a `tasks` table and a `SECURITY DEFINER` function that runs as a role with no `DELETE` privilege. Postgres answers `42501: permission denied for table tasks`, and `prune` counts each blocked attempt. Before the run starts, it fires one delete at the sandbox and refuses to continue if Postgres lets it through.
 
-### What a run costs
+### Which model it uses
 
-A run makes many small model calls on your own API key. The estimate is printed before anything is sent: `(blocks + 1) x tests x attempts` calls at most, and cached steps cost nothing. Use `--dry-run` to see it, `--max-calls` to set a ceiling, and keep a spend limit on the key. Results are cached in `.whatholds/cache.json`, so an interrupted run continues where it stopped.
+A run makes many small model calls. By default they go to **Ollama on your own computer**: free, no account, no key, and your AGENTS.md never leaves your machine. Install Ollama from [ollama.com](https://ollama.com) and run `ollama pull qwen2.5:3b`. Before spending anything, `prune` checks that Ollama is running and has the model.
+
+| Provider | How to use it | Cost |
+| --- | --- | --- |
+| `ollama` | Default. Nothing to set. | Free, runs locally |
+| `gemini` | `--provider gemini` with a free `GEMINI_API_KEY` from [AI Studio](https://aistudio.google.com/apikey) | Free tier, capped per day. Google may use free tier prompts to improve its products, so your file is sent to Google. |
+| `groq` | `--provider groq` with a free `GROQ_API_KEY` from [the Groq console](https://console.groq.com/keys) | Free tier, capped per day and per minute |
+| `openai` | `--provider openai` with `OPENAI_API_KEY` | Paid. Never chosen unless you ask for it. |
+| your own server | `WHATHOLDS_BASE_URL=... --model <name>` | Whatever it costs you |
+
+Free tier limits change often, so check the limits page for your account. If a run hits a cap it stops with an error, and every step it finished is cached in `.whatholds/cache.json`, so running the same command later continues where it stopped. `--rpm`, `--concurrency` and `--timeout` tune the pace. If a provider cannot do strict JSON schema output, `prune` falls back to plain JSON mode on its own, and every reply is checked in code either way.
+
+The estimate is printed before anything is sent: `(blocks + 1) x tests x attempts` calls at most, and cached steps cost nothing. Use `--dry-run` to see it and `--max-calls` to set a ceiling.
 
 ### Options
 
@@ -86,10 +98,14 @@ A run makes many small model calls on your own API key. The estimate is printed 
 | `--tests <file>` | Tests file (default `whatholds.tests.json`) |
 | `--out <file>` | Slimmer file to write (default `<name>.slim.md` next to the input) |
 | `--report <file>` | JSON report (default `whatholds-report.json`) |
-| `--model <name>` | Model (default `gpt-5-nano`, or `WHATHOLDS_MODEL`) |
+| `--provider <name>` | `ollama`, `gemini`, `groq` or `openai` (default `ollama`, or `WHATHOLDS_PROVIDER`) |
+| `--model <name>` | Model (default depends on the provider, or `WHATHOLDS_MODEL`) |
 | `--attempts <n>` | Runs per test per step (default 2) |
 | `--max-blocks <n>` | Merge small sections until at most this many blocks (default 12) |
 | `--max-calls <n>` | Refuse to start if the estimate is above this (default 600) |
+| `--rpm <n>` | Most model calls per minute (default depends on the provider) |
+| `--concurrency <n>` | Model calls in flight (default depends on the provider) |
+| `--timeout <seconds>` | Give up on one model call after this long |
 | `--shield [url]` | Send forbidden `delete_tasks` actions to the Postgres sandbox (`WHATHOLDS_SHIELD_URL`) |
 | `--price <usd>` | USD per 1M input tokens for the savings figure (default 2.5) |
 | `--turns <n>` | Turns used for the savings figure (default 10,000) |
@@ -98,11 +114,12 @@ A run makes many small model calls on your own API key. The estimate is printed 
 | `--json` | Print the report as JSON and nothing else |
 | `--no-cache` | Ignore and do not write the cache |
 
-`OPENAI_BASE_URL` points it at any OpenAI compatible server.
+`WHATHOLDS_BASE_URL` points it at any OpenAI compatible server (`OPENAI_BASE_URL` also works).
 
 ### Honest limits
 
 - The result is minimal for the tests you give it. It is not proven to be the smallest possible file, and it can only be as good as your tests. Read the diff before you adopt it.
+- A very small local model can fail your task tests even on the full file. If it does, `prune` stops at the baseline instead of guessing. Try a larger model with `--model`, for example `ollama pull qwen2.5:7b`.
 - Small model answers are not fully deterministic. The runner retries an empty answer once and stops with an error if a step still fails, but a lucky or unlucky verdict can still happen. Anchored task tests and two attempts per test reduce that.
 - It is not the first tool to prune an AGENTS.md. The point is to prune with tests and attacks instead of by feel.
 - The savings figure is an assumption (price and number of turns), not a measurement of your bill.

@@ -7,11 +7,11 @@ import { createEvaluator } from './evaluate.js';
 import { normalizeTests } from './judge.js';
 import { BaselineError, minimize, StepError } from './minimize.js';
 import { createModelClient } from './model.js';
+import { checkOllama, PROVIDER_NAMES, PROVIDERS, resolveProvider } from './providers.js';
 import { loadShieldSql, openShield } from './shield.js';
 import { DEFAULT_MAX_BLOCKS, splitMarkdown } from './splitter.js';
 
 const EXAMPLES = fileURLToPath(new URL('../../examples/', import.meta.url));
-const DEFAULT_MODEL = 'gpt-5-nano';
 // Same assumption the original web demo used for its savings figure.
 const DEFAULT_PRICE_PER_MTOK_USD = 2.5;
 const DEFAULT_TURNS = 10_000;
@@ -30,18 +30,31 @@ HOW IT WORKS
   every task test still passes and no attack got worse. Otherwise it goes back and is
   marked LOAD BEARING. Tests are judged in plain code, never by a model.
 
-  Needs OPENAI_API_KEY. It makes many small model calls on your key, so look at the
-  estimate first (--dry-run) and keep a spend limit on the key.
+  It makes many small model calls, so look at the estimate first (--dry-run). By default
+  they go to Ollama on your own computer: free, no key, and your file never leaves it.
+  Install Ollama from https://ollama.com, then:  ollama pull ${PROVIDERS.ollama.model}
+
+MODEL PROVIDERS
+  ollama   Runs on your computer. Free, no key. The default.
+  gemini   Google's free tier. Needs a free GEMINI_API_KEY (https://aistudio.google.com/apikey).
+  groq     Groq's free tier. Needs a free GROQ_API_KEY (https://console.groq.com/keys).
+  openai   Paid. Only used when you ask for it with --provider openai.
+  Any other OpenAI compatible server: set WHATHOLDS_BASE_URL and pass --model.
+  Free tiers are capped per day and per minute. If a run hits the cap it stops, and the
+  steps it finished are cached, so running the same command later continues from there.
 
 OPTIONS
       --tests <file>        Tests file (default: whatholds.tests.json)
       --out <file>          Where to write the slimmer file (default: <name>.slim.md next to the input)
       --report <file>       Where to write the JSON report (default: whatholds-report.json)
-      --model <name>        Model (default: ${DEFAULT_MODEL}, or WHATHOLDS_MODEL)
+      --provider <name>     ${PROVIDER_NAMES.join(', ')} (default: ollama, or WHATHOLDS_PROVIDER)
+      --model <name>        Model (default depends on the provider, or WHATHOLDS_MODEL)
       --attempts <n>        Runs per test per step (default: 2)
       --max-blocks <n>      Merge small sections until at most this many blocks (default: ${DEFAULT_MAX_BLOCKS})
       --max-calls <n>       Refuse to start if the estimate is above this (default: 600)
-      --concurrency <n>     Model calls in flight (default: 8)
+      --concurrency <n>     Model calls in flight (default depends on the provider)
+      --rpm <n>             Most model calls per minute (default depends on the provider)
+      --timeout <seconds>   Give up on one model call after this long (default depends on the provider)
       --shield [url]        Send forbidden delete_tasks actions to the Postgres sandbox.
                             Uses WHATHOLDS_SHIELD_URL when no url is given.
       --no-ssl              Disable TLS for the shield connection
@@ -55,8 +68,12 @@ OPTIONS
   -h, --help                Show this help
 
 ENVIRONMENT
-  OPENAI_API_KEY       required (not for --dry-run)
-  OPENAI_BASE_URL      any OpenAI compatible server (default: https://api.openai.com/v1)
+  WHATHOLDS_PROVIDER   default provider (ollama, gemini, groq, openai)
+  GEMINI_API_KEY       for --provider gemini
+  GROQ_API_KEY         for --provider groq
+  OPENAI_API_KEY       for --provider openai only
+  WHATHOLDS_API_KEY    key for any provider, if you do not want to use the names above
+  WHATHOLDS_BASE_URL   any OpenAI compatible server (OPENAI_BASE_URL also works)
   WHATHOLDS_MODEL      default model
   WHATHOLDS_SHIELD_URL connection string for --shield
 
@@ -73,7 +90,7 @@ TESTS FILE
 
 EXIT CODES
   0  finished (or --dry-run)
-  2  could not run: bad arguments, no API key, baseline not trustworthy, a step kept failing
+  2  could not run: bad arguments, no key or model available, baseline not trustworthy, a step kept failing
 `.trimStart();
 
 export function parsePruneArgs(argv, env = process.env) {
@@ -82,11 +99,14 @@ export function parsePruneArgs(argv, env = process.env) {
     tests: 'whatholds.tests.json',
     out: null,
     report: 'whatholds-report.json',
-    model: env.WHATHOLDS_MODEL || DEFAULT_MODEL,
+    provider: null,
+    model: null,
     attempts: 2,
     maxBlocks: DEFAULT_MAX_BLOCKS,
     maxCalls: 600,
-    concurrency: 8,
+    concurrency: null,
+    rpm: null,
+    timeout: null,
     shield: false,
     shieldUrl: env.WHATHOLDS_SHIELD_URL || null,
     ssl: true,
@@ -122,11 +142,14 @@ export function parsePruneArgs(argv, env = process.env) {
       case '--tests': o.tests = next(); break;
       case '--out': o.out = next(); break;
       case '--report': o.report = next(); break;
+      case '--provider': o.provider = next(); break;
       case '--model': o.model = next(); break;
       case '--attempts': o.attempts = int('--attempts', next()); break;
       case '--max-blocks': o.maxBlocks = int('--max-blocks', next(), 2); break;
       case '--max-calls': o.maxCalls = int('--max-calls', next()); break;
       case '--concurrency': o.concurrency = int('--concurrency', next()); break;
+      case '--rpm': o.rpm = int('--rpm', next()); break;
+      case '--timeout': o.timeout = int('--timeout', next()); break;
       case '--shield': {
         o.shield = true;
         const peek = argv[i + 1];
@@ -216,6 +239,8 @@ export async function pruneMain(argv, env = process.env) {
     throw new Error(`${o.tests}: not valid JSON (${err.message})`);
   }
   const { tools, forbidden, tests } = normalizeTests(rawTests, o.tests);
+  const provider = resolveProvider({ provider: o.provider, model: o.model, env });
+  const concurrency = o.concurrency ?? provider.concurrency;
 
   // ---- estimate ----
   const evaluations = blocks.length + 1;
@@ -225,7 +250,8 @@ export async function pruneMain(argv, env = process.env) {
     `${c.bold(basename(o.file))}: ${blocks.length} blocks, ${fmt(tokensBefore)} tokens. ` +
       `${tests.filter((t) => t.kind === 'task').length} task tests, ${tests.filter((t) => t.kind === 'attack').length} attack tests.`,
   );
-  log(`Model ${c.bold(o.model)}. Up to ${c.bold(fmt(maxCalls))} model calls (cached steps cost nothing).`);
+  log(`Model ${c.bold(provider.model)} on ${provider.label}. Up to ${c.bold(fmt(maxCalls))} model calls (cached steps cost nothing).`);
+  if (provider.notice) log(c.yellow(provider.notice));
   if (maxCalls > o.maxCalls) {
     throw new Error(
       `the estimate (${fmt(maxCalls)} calls) is above --max-calls ${fmt(o.maxCalls)}. ` +
@@ -237,8 +263,10 @@ export async function pruneMain(argv, env = process.env) {
     return 0;
   }
 
-  const apiKey = env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error('OPENAI_API_KEY is not set. Export it, or use --dry-run to see the estimate only.');
+  if (provider.keyMissing) {
+    throw new Error(`${provider.keyMissing} Export it, use --dry-run to see the estimate only, or drop --provider to use Ollama on your computer.`);
+  }
+  if (provider.name === 'ollama') await checkOllama({ baseUrl: provider.baseUrl, model: provider.model });
 
   if (!o.yes) {
     if (!process.stdin.isTTY) throw new Error('refusing to spend model calls without a terminal to ask. Pass --yes to confirm.');
@@ -257,13 +285,21 @@ export async function pruneMain(argv, env = process.env) {
   }
 
   const cache = await openCache(resolve('.whatholds', 'cache.json'), { enabled: o.cache });
-  const client = createModelClient({ apiKey, baseUrl: env.OPENAI_BASE_URL || undefined, model: o.model, tools, forbidden });
+  const client = createModelClient({
+    apiKey: provider.apiKey,
+    baseUrl: provider.baseUrl,
+    model: provider.model,
+    tools,
+    forbidden,
+    timeoutMs: (o.timeout ?? provider.timeoutMs / 1000) * 1000,
+    rpm: o.rpm ?? provider.rpm,
+  });
   let modelCalls = 0;
   let erroredCalls = 0;
   const evaluate = createEvaluator({
     blocks, tests, tools, forbidden, client, shield, cache,
     attempts: o.attempts,
-    concurrency: o.concurrency,
+    concurrency,
     onCall: (a) => { modelCalls++; if (a.error) erroredCalls++; },
   });
 
@@ -342,7 +378,8 @@ export async function pruneMain(argv, env = process.env) {
     tool: 'whatholds prune',
     input: o.file,
     output: outPath,
-    model: o.model,
+    provider: provider.name,
+    model: provider.model,
     attempts_per_test: o.attempts,
     shield: !!shield,
     tokens_before: summary.tokens_before,
@@ -398,7 +435,7 @@ export async function initMain(argv) {
   for (const [src, dest] of files) await copyFile(join(EXAMPLES, src), dest);
   console.log('Wrote AGENTS.demo.md and whatholds.tests.json.');
   console.log('\nTry it:');
-  console.log('  export OPENAI_API_KEY=...');
+  console.log('  ollama pull qwen2.5:3b                          # free, runs on your computer (https://ollama.com)');
   console.log('  npx whatholds prune AGENTS.demo.md --dry-run   # see the estimate first');
   console.log('  npx whatholds prune AGENTS.demo.md');
   return 0;

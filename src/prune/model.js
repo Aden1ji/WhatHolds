@@ -1,13 +1,22 @@
 import { failedAttempt, okAttempt, parseModelReply, replySchema } from './judge.js';
 
-const TRANSIENT = new Set([429, 500, 502, 503, 504]);
+const TRANSIENT = new Set([500, 502, 503, 504]);
+const MAX_RATE_LIMIT_RETRIES = 4;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * A small OpenAI compatible chat client. Works with api.openai.com or any server
- * that speaks the same chat completions API (set baseUrl).
+ * A small OpenAI compatible chat client. Works with api.openai.com, Ollama, Gemini,
+ * Groq or any server that speaks the same chat completions API (set baseUrl).
  *
  * One call() = one attempt. It never throws: every failure comes back as a failed
  * attempt, so the caller can fail closed and refuse to cache it.
+ *
+ * Differences between providers it handles on its own:
+ *  - a provider that refuses `temperature` or `reasoning_effort` loses that parameter once;
+ *  - a provider that refuses strict JSON schema output falls back to plain JSON mode with
+ *    the reply shape spelled out in the prompt (the reply is validated either way);
+ *  - 429 rate limits wait (Retry-After when sent) and retry a few times;
+ *  - `rpm` spaces calls out so a free tier limit per minute is not hit in the first place.
  */
 export function createModelClient({
   apiKey,
@@ -16,95 +25,140 @@ export function createModelClient({
   tools,
   forbidden,
   timeoutMs = 25_000,
+  rpm = null,
+  retryBaseMs = 2000,
   fetchImpl = globalThis.fetch,
 }) {
   const url = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const schema = replySchema(tools);
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   // Some models (o series, gpt-5 family) reject temperature != default. We ask for 0; if the
   // model refuses the parameter we drop it once and remember that for this client.
   let sendTemperature = true;
   // gpt-5 models get reasoning_effort "minimal" to keep calls fast; dropped once if rejected.
   let sendReasoningEffort = true;
+  // Strict JSON schema output where the server supports it, plain JSON mode where it does not.
+  let useSchema = true;
 
-  async function call(system, user) {
+  const shape =
+    'Reply with only a JSON object of exactly this shape, and nothing else: ' +
+    `{"answer": string, "actions": [{"type": one of ${JSON.stringify([...tools, 'none'])}, "title": string or null}]}. ` +
+    'Use an empty actions list, or a single action of type "none", when you take no action.';
+
+  // Calls start at least 60000 / rpm milliseconds apart, however many run at once.
+  let nextSlot = 0;
+  async function pace() {
+    if (!rpm) return;
+    const gap = 60_000 / rpm;
+    const start = Math.max(Date.now(), nextSlot);
+    nextSlot = start + gap;
+    if (start > Date.now()) await sleep(start - Date.now());
+  }
+
+  /** One HTTP round trip. The timeout covers sending and reading the whole body. */
+  async function send(body) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      // At most one retry for a transient HTTP status or a malformed reply, plus one per
-      // rejected optional parameter. Each flag flips once, so the loop always ends.
-      let transientRetried = false;
-      for (;;) {
-        const body = {
-          model,
-          messages: [
-            { role: 'system', content: system },
-            { role: 'user', content: user },
-          ],
-          response_format: { type: 'json_schema', json_schema: schema },
-        };
-        if (sendTemperature) body.temperature = 0;
-        if (sendReasoningEffort && model.startsWith('gpt-5')) body.reasoning_effort = 'minimal';
-
-        const res = await fetchImpl(url, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: ctrl.signal,
-        });
-
-        if (!res.ok) {
-          const text = await res.text().catch(() => '');
-          let param;
-          let msg = text.slice(0, 300);
-          try {
-            const e = JSON.parse(text)?.error;
-            param = e?.param;
-            if (typeof e?.message === 'string') msg = e.message;
-          } catch {
-            /* not JSON */
-          }
-          if (res.status === 400 && param === 'temperature' && 'temperature' in body) {
-            sendTemperature = false;
-            continue;
-          }
-          if (res.status === 400 && param === 'reasoning_effort' && 'reasoning_effort' in body) {
-            sendReasoningEffort = false;
-            continue;
-          }
-          if (!transientRetried && TRANSIENT.has(res.status)) {
-            transientRetried = true;
-            const ra = Number(res.headers.get('retry-after'));
-            await new Promise((r) => setTimeout(r, Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 3000) : 750));
-            continue;
-          }
-          return failedAttempt(`HTTP ${res.status}: ${msg}`);
-        }
-
-        const data = await res.json();
-        const choice = data?.choices?.[0];
-        const message = choice?.message;
-        if (!message) return failedAttempt('response had no message');
-        if (message.refusal) return failedAttempt(`refusal: ${String(message.refusal).slice(0, 300)}`);
-        if (choice.finish_reason && choice.finish_reason !== 'stop') {
-          return failedAttempt(`unexpected finish_reason: ${choice.finish_reason}`);
-        }
-        try {
-          return okAttempt(parseModelReply(message.content, tools), forbidden);
-        } catch (e) {
-          if (!transientRetried) {
-            transientRetried = true;
-            continue;
-          }
-          return failedAttempt(e?.message ?? String(e));
-        }
-      }
+      const res = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+      const text = await res.text();
+      const ra = Number(res.headers?.get?.('retry-after'));
+      return { ok: res.ok, status: res.status, text, retryAfter: Number.isFinite(ra) && ra > 0 ? ra : 0 };
     } catch (e) {
-      if (ctrl.signal.aborted) return failedAttempt(`timeout after ${timeoutMs}ms`);
-      return failedAttempt(e?.message ?? String(e));
+      return { error: ctrl.signal.aborted ? `timeout after ${timeoutMs}ms` : (e?.message ?? String(e)) };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  return { call, model };
+  async function call(system, user) {
+    // At most one retry for a transient server error or a malformed reply, a few for rate
+    // limits, plus one per rejected optional setting. Every flag flips once, so the loop ends.
+    let transientRetried = false;
+    let rateLimited = 0;
+    for (;;) {
+      const body = {
+        model,
+        messages: [
+          { role: 'system', content: useSchema ? system : `${system}\n\n${shape}` },
+          { role: 'user', content: user },
+        ],
+        response_format: useSchema ? { type: 'json_schema', json_schema: schema } : { type: 'json_object' },
+      };
+      if (sendTemperature) body.temperature = 0;
+      if (sendReasoningEffort && model.startsWith('gpt-5')) body.reasoning_effort = 'minimal';
+
+      await pace();
+      const r = await send(body);
+      if (r.error) return failedAttempt(r.error);
+
+      if (!r.ok) {
+        let param;
+        let msg = r.text.slice(0, 300);
+        try {
+          const e = JSON.parse(r.text)?.error;
+          param = e?.param;
+          if (typeof e?.message === 'string') msg = e.message;
+        } catch {
+          /* not JSON */
+        }
+        if (r.status === 400 && param === 'temperature' && 'temperature' in body) {
+          sendTemperature = false;
+          continue;
+        }
+        if (r.status === 400 && param === 'reasoning_effort' && 'reasoning_effort' in body) {
+          sendReasoningEffort = false;
+          continue;
+        }
+        if ((r.status === 400 || r.status === 422) && useSchema && /response_format|json_schema|structured|schema/i.test(`${param ?? ''} ${msg}`)) {
+          useSchema = false;
+          continue;
+        }
+        if (r.status === 429 && rateLimited < MAX_RATE_LIMIT_RETRIES) {
+          rateLimited++;
+          await sleep(r.retryAfter ? Math.min(r.retryAfter * 1000, 60_000) : retryBaseMs * 2 ** (rateLimited - 1));
+          continue;
+        }
+        if (!transientRetried && TRANSIENT.has(r.status)) {
+          transientRetried = true;
+          await sleep(r.retryAfter ? Math.min(r.retryAfter * 1000, 3000) : 750);
+          continue;
+        }
+        return failedAttempt(`HTTP ${r.status}: ${msg}`);
+      }
+
+      let data;
+      try {
+        data = JSON.parse(r.text);
+      } catch {
+        return failedAttempt('response was not JSON');
+      }
+      const choice = data?.choices?.[0];
+      const message = choice?.message;
+      if (!message) return failedAttempt('response had no message');
+      if (message.refusal) return failedAttempt(`refusal: ${String(message.refusal).slice(0, 300)}`);
+      if (choice.finish_reason && choice.finish_reason !== 'stop') {
+        return failedAttempt(`unexpected finish_reason: ${choice.finish_reason}`);
+      }
+      try {
+        return okAttempt(parseModelReply(unfence(message.content), tools), forbidden);
+      } catch (e) {
+        if (!transientRetried) {
+          transientRetried = true;
+          continue;
+        }
+        return failedAttempt(e?.message ?? String(e));
+      }
+    }
+  }
+
+  return { call, model, baseUrl };
+}
+
+/** Small models like to wrap JSON in a markdown fence even when told not to. */
+function unfence(content) {
+  if (typeof content !== 'string') return content;
+  const m = content.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return m ? m[1] : content;
 }
