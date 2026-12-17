@@ -212,6 +212,10 @@ These limits are carried in the queries' own `caveat` column rather than living 
 
 So a clean scan means "no missing policies, no unpinned definer functions." It isn't proof of no silent writes. The name promises both; this catches the first.
 
+## Also in this repository
+
+[`hackathon/jenga`](hackathon/jenga) holds AGENTS.md Jenga, a project built solo in 90 minutes at Supabase Builder Day in Toronto. It trims an AGENTS.md by pulling one block at a time and rerunning task tests and prompt injection attacks, and it relies on a Postgres role with no `DELETE` privilege to enforce what the agent can do. It shares this tool's view that the database, not the prompt, is where the rules should live. It is not part of the published npm package.
+
 ## License
 
 MIT

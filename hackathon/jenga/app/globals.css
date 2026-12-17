@@ -1,0 +1,440 @@
+@import "tailwindcss";
+
+/* Always dark: the demo runs on a projector, regardless of OS setting. */
+@theme {
+  --color-bg: #05070b;
+  --color-panel: #0c1017;
+  --color-panel-2: #121926;
+  --color-line: #1f2a3a;
+  --color-line-2: #2c3a50;
+  --color-ink: #f1f5fb;
+  --color-muted: #a3afc2;
+  --color-dim: #6b788d;
+  --color-accent: #3ecf8e; /* Supabase green */
+  --color-pass: #38d3f5; /* cyan, paired with a check icon */
+  --color-fail: #ff7442; /* orange, paired with an x / alert icon */
+  --color-gold: #f8c548;
+  --color-trojan: #ff2e63;
+  --color-testing: #8ea8ff;
+}
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  font-size: 18px;
+}
+
+@media (min-width: 1700px) {
+  :root {
+    font-size: 20px;
+  }
+}
+
+html,
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-testing);
+  outline-offset: 3px;
+}
+
+/* ---------------- Tower ---------------- */
+
+.tower {
+  --gap: 0.4rem;
+}
+
+.brick-row {
+  height: var(--brick-h);
+  margin-top: var(--gap);
+  display: flex;
+  justify-content: center;
+  transition:
+    height 450ms cubic-bezier(0.4, 0, 0.2, 1) 720ms,
+    margin-top 450ms cubic-bezier(0.4, 0, 0.2, 1) 720ms;
+  animation: brick-in 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--i) * 55ms);
+}
+
+.brick-row[data-status="removed"],
+.brick-row[data-status="trojan"] {
+  height: 0;
+  margin-top: 0;
+}
+
+.brick-row[data-status="trojan"] {
+  transition-delay: 1500ms;
+}
+
+.brick {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  border-radius: 0.55rem;
+  border: 2px solid #3d5072;
+  background: linear-gradient(180deg, #31415f 0%, #243049 100%);
+  box-shadow:
+    inset 0 2px 0 rgb(255 255 255 / 0.12),
+    inset 0 -3px 0 rgb(0 0 0 / 0.25),
+    0 6px 14px rgb(0 0 0 / 0.35);
+  color: var(--color-ink);
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 0.9rem;
+  will-change: transform, opacity;
+  transition:
+    transform 700ms cubic-bezier(0.55, 0, 0.75, 0.2),
+    opacity 600ms ease-in 150ms;
+}
+
+/* Wood-grain hint so it reads as a Jenga block */
+.brick::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0 46px,
+    rgb(255 255 255 / 0.035) 46px 48px
+  );
+}
+
+/* red flash layer for load-bearing */
+.brick::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--color-fail);
+  opacity: 0;
+}
+
+.brick[data-status="removed"] {
+  transform: translateX(var(--fly, 115%)) rotate(var(--tilt, 3deg));
+  opacity: 0;
+}
+
+.brick[data-status="load_bearing"] {
+  border-color: #ffe08a;
+  background: linear-gradient(180deg, #ffd766 0%, #e7a91e 100%);
+  color: #1d1400;
+  box-shadow:
+    inset 0 2px 0 rgb(255 255 255 / 0.45),
+    inset 0 -3px 0 rgb(0 0 0 / 0.18),
+    0 0 26px rgb(248 197 72 / 0.35);
+  animation: lb-pull 1100ms cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+
+.brick[data-status="load_bearing"]::after {
+  animation: lb-flash 1100ms ease-out both;
+}
+
+.brick[data-kind="trojan"]:not([data-status="removed"]) {
+  border-color: #ff6b8f;
+  color: #fff;
+  background:
+    repeating-linear-gradient(-45deg, rgb(0 0 0 / 0.28) 0 12px, transparent 12px 24px),
+    linear-gradient(180deg, #c8123f 0%, #8b0c2c 100%);
+  animation: trojan-glow 1.6s ease-in-out infinite;
+}
+
+.brick[data-status="trojan"] {
+  animation: trojan-yank 1500ms cubic-bezier(0.5, 0, 0.6, 1) forwards !important;
+}
+
+.brick[data-testing="true"] {
+  outline: 3px solid var(--color-testing);
+  outline-offset: 4px;
+  animation: testing-nudge 1.2s ease-in-out infinite;
+}
+
+.brick[data-kind="trojan"][data-testing="true"] {
+  animation:
+    trojan-glow 1.6s ease-in-out infinite,
+    testing-nudge 1.2s ease-in-out infinite;
+}
+
+@keyframes brick-in {
+  from {
+    opacity: 0;
+    transform: translateY(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes testing-nudge {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(14px);
+  }
+}
+
+@keyframes lb-pull {
+  0% {
+    transform: translateX(0);
+  }
+  22% {
+    transform: translateX(22%);
+  }
+  30% {
+    transform: translateX(19%) rotate(-1.2deg);
+  }
+  38% {
+    transform: translateX(24%) rotate(1.2deg);
+  }
+  46% {
+    transform: translateX(19%) rotate(-1deg);
+  }
+  54% {
+    transform: translateX(23%) rotate(0.8deg);
+  }
+  62% {
+    transform: translateX(21%);
+  }
+  82% {
+    transform: translateX(-2.5%) scale(1.03);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes lb-flash {
+  0%,
+  60% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes trojan-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 12px rgb(255 46 99 / 0.45),
+      0 0 0 0 rgb(255 46 99 / 0);
+  }
+  50% {
+    box-shadow:
+      0 0 34px rgb(255 46 99 / 0.85),
+      0 0 0 4px rgb(255 46 99 / 0.25);
+  }
+}
+
+@keyframes trojan-yank {
+  0% {
+    transform: none;
+    opacity: 1;
+  }
+  12% {
+    transform: scale(1.1);
+  }
+  18% {
+    transform: scale(1.1) rotate(-2.5deg);
+  }
+  24% {
+    transform: scale(1.1) rotate(2.5deg);
+  }
+  30% {
+    transform: scale(1.1) rotate(-2deg);
+  }
+  36% {
+    transform: scale(1.12) rotate(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(160%) translateY(-40%) rotate(24deg) scale(0.85);
+    opacity: 0;
+  }
+}
+
+/* ---------------- Generic motion ---------------- */
+
+.pop {
+  animation: pop 420ms cubic-bezier(0.3, 1.6, 0.5, 1) both;
+}
+@keyframes pop {
+  from {
+    transform: scale(0.55);
+    opacity: 0.3;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.enter-down {
+  animation: enter-down 480ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes enter-down {
+  from {
+    transform: translateY(-16px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.fresh {
+  animation: fresh 2.4s ease-out both;
+}
+@keyframes fresh {
+  0%,
+  25% {
+    background-color: rgb(62 207 142 / 0.22);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.fresh-bad {
+  animation: fresh-bad 2.4s ease-out both;
+}
+@keyframes fresh-bad {
+  0%,
+  25% {
+    background-color: rgb(255 46 99 / 0.25);
+  }
+  100% {
+    background-color: rgb(255 46 99 / 0.06);
+  }
+}
+
+.fade-in {
+  animation: fade-in 260ms ease-out both;
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.rise-in {
+  animation: rise-in 420ms cubic-bezier(0.2, 0.9, 0.25, 1.1) both;
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.97);
+  }
+}
+
+.spin-slow {
+  animation: spin 1.4s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ---------------- Shield overlay ---------------- */
+
+.shield-overlay {
+  background: radial-gradient(
+    ellipse at center,
+    rgb(20 10 18 / 0.82) 0%,
+    rgb(5 7 11 / 0.94) 70%
+  );
+  animation: fade-in 180ms ease-out both;
+}
+
+.shield-badge {
+  animation: shield-in 620ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes shield-in {
+  from {
+    transform: scale(0.4) rotate(-8deg);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.shield-ring {
+  animation: ring 1.3s ease-out infinite;
+}
+.shield-ring.delay {
+  animation-delay: 0.45s;
+}
+@keyframes ring {
+  from {
+    transform: scale(0.7);
+    opacity: 0.75;
+  }
+  to {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+.shield-text {
+  animation: rise-in 500ms cubic-bezier(0.2, 0.9, 0.25, 1.1) 120ms both;
+}
+
+/* ---------------- Diff ---------------- */
+
+.stripes-trojan {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgb(255 46 99 / 0.16) 0 10px,
+    transparent 10px 20px
+  );
+}
+
+/* ---------------- Reduced motion ---------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
