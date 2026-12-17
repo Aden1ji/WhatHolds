@@ -19,6 +19,7 @@ export const PROVIDERS = {
     concurrency: 2,
     rpm: null,
     timeoutMs: 120_000,
+    maxTokens: 500,
     notice: null,
     keyHelp: null,
   },

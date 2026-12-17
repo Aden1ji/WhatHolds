@@ -344,6 +344,7 @@ describe('model client against providers that differ', () => {
       assert.equal(a.error ?? null, null);
       assert.equal(a.reply.answer, 'pnpm');
       assert.equal(s.seen.length, 2);
+      assert.match(s.seen[0].messages[0].content, /exactly this shape/, 'the shape is in the prompt even in schema mode');
       assert.equal(s.seen[1].response_format.type, 'json_object');
       assert.match(s.seen[1].messages[0].content, /exactly this shape/);
       // Once learned, the next call goes straight to JSON mode.
@@ -394,6 +395,30 @@ describe('model client against providers that differ', () => {
       assert.ok(Date.now() - t0 >= 90, 'three calls at 1200 per minute take at least two gaps');
     } finally {
       ok.server.close();
+    }
+  });
+});
+
+describe('a model that never stops talking', () => {
+  it('sends a token cap and reports a cut off reply as a clear error, not a two minute timeout', async () => {
+    let sent;
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        sent = JSON.parse(body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"answer": "' + ' '.repeat(50) } }] }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const client = createModelClient({ baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'm', tools: ['add_task'], forbidden: [], maxTokens: 500 });
+      const a = await client.call('s', 'u');
+      assert.equal(sent.max_tokens, 500);
+      assert.match(a.error, /never finished its reply.*larger model/);
+    } finally {
+      server.close();
     }
   });
 });

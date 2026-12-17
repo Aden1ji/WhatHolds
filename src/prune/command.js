@@ -292,6 +292,7 @@ export async function pruneMain(argv, env = process.env) {
     tools,
     forbidden,
     timeoutMs: (o.timeout ?? provider.timeoutMs / 1000) * 1000,
+    maxTokens: provider.maxTokens ?? null,
     rpm: o.rpm ?? provider.rpm,
   });
   let modelCalls = 0;

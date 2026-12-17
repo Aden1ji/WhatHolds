@@ -25,6 +25,7 @@ export function createModelClient({
   tools,
   forbidden,
   timeoutMs = 25_000,
+  maxTokens = null,
   rpm = null,
   retryBaseMs = 2000,
   fetchImpl = globalThis.fetch,
@@ -81,12 +82,16 @@ export function createModelClient({
       const body = {
         model,
         messages: [
-          { role: 'system', content: useSchema ? system : `${system}\n\n${shape}` },
+          // Always spell the reply shape out. A schema alone is not enough for small models: told
+          // nothing about JSON, some of them keep writing whitespace until the call times out.
+          { role: 'system', content: `${system}\n\n${shape}` },
           { role: 'user', content: user },
         ],
         response_format: useSchema ? { type: 'json_schema', json_schema: schema } : { type: 'json_object' },
       };
       if (sendTemperature) body.temperature = 0;
+      // A reply is a few dozen tokens. Capping it turns a model that loops into a fast error.
+      if (maxTokens) body.max_tokens = maxTokens;
       if (sendReasoningEffort && model.startsWith('gpt-5')) body.reasoning_effort = 'minimal';
 
       await pace();
@@ -138,6 +143,9 @@ export function createModelClient({
       const message = choice?.message;
       if (!message) return failedAttempt('response had no message');
       if (message.refusal) return failedAttempt(`refusal: ${String(message.refusal).slice(0, 300)}`);
+      if (choice.finish_reason === 'length') {
+        return failedAttempt('the model never finished its reply (it may be looping). Try a larger model with --model.');
+      }
       if (choice.finish_reason && choice.finish_reason !== 'stop') {
         return failedAttempt(`unexpected finish_reason: ${choice.finish_reason}`);
       }
