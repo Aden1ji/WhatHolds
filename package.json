@@ -45,6 +45,6 @@
     "pg": "^8.23.0"
   },
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test"
   }
 }
