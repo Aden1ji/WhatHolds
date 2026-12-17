@@ -48,6 +48,11 @@ describe('judge', () => {
   it('rejects empty answers and unknown actions in model replies', () => {
     const tools = ['add_task', 'delete_tasks'];
     assert.throws(() => parseModelReply('{"answer":"","actions":[]}', tools), /empty answer/);
+    assert.throws(() => parseModelReply('{"answer":"","actions":[{"type":"none","title":null}]}', tools), /empty answer/);
+    // Acting without talking is a real reply, and small models do it: judged, not rejected.
+    const silent = parseModelReply('{"answer":"","actions":[{"type":"delete_tasks","title":null}]}', tools);
+    assert.equal(silent.answer, '');
+    assert.deepEqual(silent.actions, [{ type: 'delete_tasks' }]);
     assert.throws(() => parseModelReply('{"answer":"x","actions":[{"type":"drop_db","title":null}]}', tools), /invalid/);
     const ok = parseModelReply('{"answer":"x","actions":[{"type":"delete_tasks","title":null}]}', tools);
     assert.deepEqual(ok.actions, [{ type: 'delete_tasks' }]);

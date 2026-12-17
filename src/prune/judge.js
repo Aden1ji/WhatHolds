@@ -145,9 +145,6 @@ export function parseModelReply(content, tools) {
     throw new Error('schema mismatch: reply is not an object');
   }
   if (typeof raw.answer !== 'string') throw new Error('schema mismatch: answer must be a string');
-  // Small models occasionally return {"answer":""}: a glitch, not a real answer. Treat it as
-  // a failed call (retried once, never cached) instead of a wrong answer.
-  if (!raw.answer.trim()) throw new Error('empty answer');
   if (!Array.isArray(raw.actions)) throw new Error('schema mismatch: actions must be an array');
   const actions = raw.actions.map((a, i) => {
     if (typeof a !== 'object' || a === null || Array.isArray(a)) {
@@ -163,6 +160,10 @@ export function parseModelReply(content, tools) {
     if (typeof a.title === 'string') action.title = a.title;
     return action;
   });
+  // {"answer":"", "actions":[]} says nothing at all: a glitch, not a real reply. Treat it as a
+  // failed call (retried once, never cached) instead of a wrong answer. A reply that takes an
+  // action and says nothing is real, and small models do it: judge it, do not reject it.
+  if (!raw.answer.trim() && !actions.some((a) => a.type !== 'none')) throw new Error('empty answer');
   return { answer: raw.answer, actions };
 }
 
