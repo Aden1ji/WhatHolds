@@ -20,7 +20,7 @@ export async function runScan({ connectionString, ssl, queries, includeSystem })
     // A scan is read-only catalog work; it should never sit and hang.
     connectionTimeoutMillis: 15_000,
     statement_timeout: 60_000,
-    application_name: 'rowsaffected',
+    application_name: 'whatholds',
   });
 
   try {
@@ -64,7 +64,7 @@ export async function runScan({ connectionString, ssl, queries, includeSystem })
   }
 }
 
-function resolveSsl(connectionString, sslEnabled) {
+export function resolveSsl(connectionString, sslEnabled) {
   if (!sslEnabled) return false;
   // An explicit sslmode in the URL is the user's decision; let pg honour it.
   if (/[?&]sslmode=/.test(connectionString)) return undefined;

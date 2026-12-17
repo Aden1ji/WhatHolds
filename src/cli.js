@@ -45,25 +45,36 @@ export function normalizeSeverity(value) {
 }
 
 const HELP = `
-rowsaffected — find writes that report success but affect zero rows
+whatholds: find out what actually holds
+
+Two tools in one package. Trim an AGENTS.md down to the lines that hold, and find
+database permissions that look fine but do not. The common idea: instructions are
+advice, Postgres is enforcement.
 
 USAGE
-  npx rowsaffected scan [connection-string] [options]
-  npx rowsaffected prevention
-
-  The connection string may also come from --db or the DATABASE_URL
-  environment variable. Prefer the environment variable: a connection
-  string on the command line lands in your shell history.
+  npx whatholds prune <AGENTS.md> [options]
+  npx whatholds scan [connection-string] [options]
+  npx whatholds shield
+  npx whatholds prevention
+  npx whatholds init
 
 COMMANDS
-  scan        Scan a database for silent write failures and for
-              SECURITY DEFINER functions that leak the owner's rights.
-  prevention  Print the DDL-time event trigger that makes the two
-              search_path findings (E2, E3) impossible to reintroduce.
-              Detection only finds damage already done; this prevents it.
-              Pipe it to psql, or read it first — it is commented.
+  prune       Remove AGENTS.md blocks one at a time, rerun your task tests and prompt
+              injection attack tests after each, and keep only what breaks something.
+              Needs OPENAI_API_KEY. Run 'whatholds prune --help' for its options.
+  scan        Scan a Postgres or Supabase database for writes that report success but
+              affect zero rows, and for SECURITY DEFINER functions that leak the
+              owner's rights. The connection string may also come from --db or the
+              DATABASE_URL environment variable. Prefer the environment variable: a
+              connection string on the command line lands in your shell history.
+  shield      Print the SQL for a sandbox where Postgres refuses deletes. 'prune --shield'
+              sends forbidden actions there, and 'scan' can audit it.
+  prevention  Print the DDL-time event trigger that makes the two search_path findings
+              (E2, E3) impossible to reintroduce. Detection only finds damage already
+              done; this prevents it. Pipe it to psql, or read it first. It is commented.
+  init        Write a demo AGENTS.md and tests file to try prune.
 
-OPTIONS
+SCAN OPTIONS
   -d, --db <url>          Postgres connection string
       --include-system    Also scan auth/storage/cron/vault/realtime schemas.
                           Off by default: those are Supabase-managed and you
@@ -88,11 +99,12 @@ EXIT CODES
   2  could not run: bad arguments, connection failure, query error
 
 EXAMPLES
+  npx whatholds init && npx whatholds prune AGENTS.demo.md --dry-run
   export DATABASE_URL='postgresql://...'
-  npx rowsaffected scan
-  npx rowsaffected scan --include-system
-  npx rowsaffected scan --json > findings.json
-  npx rowsaffected scan --fail-on any       # for CI
+  npx whatholds scan
+  npx whatholds scan --include-system
+  npx whatholds scan --json > findings.json
+  npx whatholds scan --fail-on any       # for CI
 `.trimStart();
 
 export function parseArgs(argv) {
@@ -148,6 +160,16 @@ function argvLooksLikeUrl(s) {
 }
 
 export async function main(argv) {
+  // The prune, shield and init commands live in their own module, loaded on demand so that
+  // scan, --help and --version never pay for the tokenizer.
+  const [first, ...rest] = argv;
+  if (first === 'prune' || first === 'shield' || first === 'init') {
+    const m = await import('./prune/command.js');
+    if (first === 'prune') return m.pruneMain(rest);
+    if (first === 'shield') return m.shieldMain(rest);
+    return m.initMain(rest);
+  }
+
   const opts = parseArgs(argv);
 
   if (opts.version) {
@@ -167,7 +189,7 @@ export async function main(argv) {
   }
 
   if (opts.command !== 'scan') {
-    throw new Error(`unknown command: ${opts.command}. Expected 'scan' or 'prevention'.`);
+    throw new Error(`unknown command: ${opts.command}. Expected 'prune', 'scan', 'shield', 'prevention' or 'init'.`);
   }
 
   if (!opts.db) {

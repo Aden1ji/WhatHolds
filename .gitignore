@@ -144,3 +144,8 @@ vite.config.ts.timestamp-*
 .claude
 .idea/
 
+
+# whatholds
+.whatholds/
+whatholds-report.json
+*.slim.md

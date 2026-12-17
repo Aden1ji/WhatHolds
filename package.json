@@ -1,8 +1,13 @@
 {
-  "name": "rowsaffected",
-  "version": "0.1.2",
-  "description": "Detects silent write failures in Postgres/Supabase apps — writes that report success but affect zero rows because RLS policies don't cover that role+command.",
+  "name": "whatholds",
+  "version": "0.2.0",
+  "description": "Find out what actually holds: prune an AGENTS.md down to the lines your tests need, and scan Postgres or Supabase for permissions that look right but are not.",
   "keywords": [
+    "agents-md",
+    "agents",
+    "llm",
+    "prompt-injection",
+    "prompt",
     "postgres",
     "postgresql",
     "supabase",
@@ -22,11 +27,13 @@
   "author": "Ayo (https://github.com/Aden1ji)",
   "type": "module",
   "bin": {
-    "rowsaffected": "bin/rowsaffected.js"
+    "whatholds": "bin/whatholds.js",
+    "rowsaffected": "bin/whatholds.js"
   },
   "files": [
     "bin",
     "src",
+    "examples",
     "README.md",
     "LICENSE"
   ],
@@ -34,6 +41,10 @@
     "node": ">=18"
   },
   "dependencies": {
+    "js-tiktoken": "^1.0.21",
     "pg": "^8.23.0"
+  },
+  "scripts": {
+    "test": "node --test test/"
   }
 }
