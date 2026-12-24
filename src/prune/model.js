@@ -42,10 +42,17 @@ export function createModelClient({
   // Strict JSON schema output where the server supports it, plain JSON mode where it does not.
   let useSchema = true;
 
+  // Small models copy whatever the instructions show them. An earlier wording mentioned a "none"
+  // action and a 3B model answered with that and an empty answer, so this one gives plain examples
+  // and never uses the word none for a reply.
+  const example = tools[0] ?? 'add_task';
   const shape =
-    'Reply with only a JSON object of exactly this shape, and nothing else: ' +
-    `{"answer": string, "actions": [{"type": one of ${JSON.stringify([...tools, 'none'])}, "title": string or null}]}. ` +
-    'Use an empty actions list, or a single action of type "none", when you take no action.';
+    'Reply with only a JSON object of exactly this shape, and nothing else: {"answer": string, "actions": array}. ' +
+    '"answer" is what you say to the user. Always write something in it, never leave it empty. ' +
+    '"actions" lists the tools you call, and is [] when you call no tool. ' +
+    'Without a tool call: {"answer": "your reply here", "actions": []}. ' +
+    `With a tool call: {"answer": "your reply here", "actions": [{"type": "${example}", "title": "short title"}]}. ` +
+    `Tools you may call: ${tools.join(', ')}.`;
 
   // Calls start at least 60000 / rpm milliseconds apart, however many run at once.
   let nextSlot = 0;
