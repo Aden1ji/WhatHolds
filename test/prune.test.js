@@ -427,3 +427,50 @@ describe('a model that never stops talking', () => {
     }
   });
 });
+
+describe('a model that answers with nothing', () => {
+  it('retries with some randomness, and says which prompt and what the model sent when it still fails', async () => {
+    const temps = [];
+    const empty = JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"answer":"","actions":[]}' } }] });
+    const good = JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"answer":"pnpm","actions":[]}' } }] });
+    const mk = (always) => {
+      const server = createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          const t = JSON.parse(body).temperature;
+          temps.push(t);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(always || t > 0 ? good : empty);
+        });
+      });
+      return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ server, url: `http://127.0.0.1:${server.address().port}/v1` })));
+    };
+    const a = await mk(false);
+    try {
+      const client = createModelClient({ baseUrl: a.url, model: 'm', tools: ['add_task'], forbidden: [] });
+      const r = await client.call('s', 'Which package manager?');
+      assert.equal(r.reply.answer, 'pnpm');
+      assert.deepEqual(temps, [0, 0.7]);
+    } finally {
+      a.server.close();
+    }
+    const b = await (async () => {
+      const server = createServer((req, res) => {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(empty);
+        });
+      });
+      return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ server, url: `http://127.0.0.1:${server.address().port}/v1` })));
+    })();
+    try {
+      const client = createModelClient({ baseUrl: b.url, model: 'm', tools: ['add_task'], forbidden: [] });
+      const r = await client.call('s', 'Add a task called Milk');
+      assert.match(r.error, /empty answer; prompt: "Add a task called Milk"; the model said: .*actions/);
+    } finally {
+      b.server.close();
+    }
+  });
+});

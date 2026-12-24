@@ -78,6 +78,8 @@ export function createModelClient({
     // limits, plus one per rejected optional setting. Every flag flips once, so the loop ends.
     let transientRetried = false;
     let rateLimited = 0;
+    // At temperature 0 a retry repeats the same bad reply, so a retry after one adds some randomness.
+    let shaken = false;
     for (;;) {
       const body = {
         model,
@@ -89,7 +91,7 @@ export function createModelClient({
         ],
         response_format: useSchema ? { type: 'json_schema', json_schema: schema } : { type: 'json_object' },
       };
-      if (sendTemperature) body.temperature = 0;
+      if (sendTemperature) body.temperature = shaken ? 0.7 : 0;
       // A reply is a few dozen tokens. Capping it turns a model that loops into a fast error.
       if (maxTokens) body.max_tokens = maxTokens;
       if (sendReasoningEffort && model.startsWith('gpt-5')) body.reasoning_effort = 'minimal';
@@ -154,9 +156,12 @@ export function createModelClient({
       } catch (e) {
         if (!transientRetried) {
           transientRetried = true;
+          shaken = true;
           continue;
         }
-        return failedAttempt(e?.message ?? String(e));
+        // Say which prompt and what the model sent back, so a bad reply can be understood.
+        const said = JSON.stringify(String(message.content ?? '').slice(0, 160));
+        return failedAttempt(`${e?.message ?? String(e)}; prompt: ${JSON.stringify(user.slice(0, 80))}; the model said: ${said}`);
       }
     }
   }

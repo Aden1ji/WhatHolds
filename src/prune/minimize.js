@@ -146,7 +146,7 @@ export async function minimize({ blocks, tests, evaluate, emit = () => {}, signa
   if (baseErrors.length > 0) {
     throw new BaselineError(
       `Baseline failed: ${baseErrors.length} model call(s) errored on the full file (${baseErrors[0].error}). ` +
-        'Check your API key, model name and network, then run again. Nothing was pulled.',
+        'Check your API key, model name and network, or try a larger model with --model, then run again. Nothing was pulled.',
     );
   }
   const baseTasks = taskResultsOf(base);
