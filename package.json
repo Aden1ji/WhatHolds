@@ -17,11 +17,11 @@
     "audit",
     "cli"
   ],
-  "homepage": "https://github.com/Aden1ji/RowsAffected#readme",
-  "bugs": "https://github.com/Aden1ji/RowsAffected/issues",
+  "homepage": "https://github.com/Aden1ji/WhatHolds#readme",
+  "bugs": "https://github.com/Aden1ji/WhatHolds/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Aden1ji/RowsAffected.git"
+    "url": "git+https://github.com/Aden1ji/WhatHolds.git"
   },
   "license": "MIT",
   "author": "Ayo (https://github.com/Aden1ji)",
